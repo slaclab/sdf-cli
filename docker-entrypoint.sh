@@ -2,7 +2,8 @@
 #
 # Runtime bootstrap for the coact-daemon image.
 #
-# Waits for the munged sidecar's socket, checks the Slurm client, then execs
+# Waits for the Slurm auth sidecar's socket (munged, or sackd for auth/slurm
+# clusters; set SLURM_AUTH_SOCKET), checks the Slurm client, then execs
 # the command it was given.  COACT_REQUIRE_SLURM=false skips the Slurm checks
 # for workloads that never call sacct/sacctmgr (coactd userregistration),
 # which then need neither the munge sidecar nor slurm.conf.
@@ -13,8 +14,10 @@
 
 set -euo pipefail
 
-MUNGE_SOCKET="${MUNGE_SOCKET:-/run/munge/munge.socket.2}"
-MUNGE_WAIT_SECONDS="${MUNGE_WAIT_SECONDS:-30}"
+# munged's socket by default; /run/slurm/sack.socket for an auth/slurm cluster.
+# MUNGE_SOCKET and MUNGE_WAIT_SECONDS are the older names, still honoured.
+SLURM_AUTH_SOCKET="${SLURM_AUTH_SOCKET:-${MUNGE_SOCKET:-/run/munge/munge.socket.2}}"
+SLURM_AUTH_WAIT_SECONDS="${SLURM_AUTH_WAIT_SECONDS:-${MUNGE_WAIT_SECONDS:-30}}"
 COACT_REQUIRE_SLURM="${COACT_REQUIRE_SLURM:-true}"
 
 log()  { printf '[entrypoint] %s\n' "$*" >&2; }
@@ -23,20 +26,20 @@ warn() { printf '[entrypoint] WARNING: %s\n' "$*" >&2; }
 # --------------------------------------------------------------------------
 # Slurm client
 #
-# munged runs in the pod's munge sidecar; wait for its socket rather than
+# munged (or sackd) runs in a sidecar; wait for its socket rather than
 # letting sacct fail to authenticate.
 # --------------------------------------------------------------------------
 check_slurm() {
     waited=0
-    while ! [ -S "$MUNGE_SOCKET" ]; do
-        if [ "$waited" -ge "$MUNGE_WAIT_SECONDS" ]; then
-            warn "no munge socket at ${MUNGE_SOCKET} after ${MUNGE_WAIT_SECONDS}s; is the munged sidecar running?"
+    while ! [ -S "$SLURM_AUTH_SOCKET" ]; do
+        if [ "$waited" -ge "$SLURM_AUTH_WAIT_SECONDS" ]; then
+            warn "no Slurm auth socket at ${SLURM_AUTH_SOCKET} after ${SLURM_AUTH_WAIT_SECONDS}s; is the munged/sackd sidecar running?"
             exit 1
         fi
         sleep 1
         waited=$(( waited + 1 ))
     done
-    log "munge socket present at ${MUNGE_SOCKET}"
+    log "Slurm auth socket present at ${SLURM_AUTH_SOCKET}"
 
     if [ ! -r "${SLURM_CONF:-/run/slurm/conf/slurm.conf}" ]; then
         warn "no readable slurm.conf at ${SLURM_CONF:-/run/slurm/conf/slurm.conf}; is the slurm-conf ConfigMap mounted?"

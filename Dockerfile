@@ -41,6 +41,8 @@ RUN ./configure \
  && make install \
  && rm -rf /opt/slurm/slurm-${SLURM_VERSION}/share /opt/slurm/slurm-${SLURM_VERSION}/include \
  && test -e /opt/slurm/slurm-${SLURM_VERSION}/lib64/slurm/auth_munge.so \
+ && test -e /opt/slurm/slurm-${SLURM_VERSION}/lib64/slurm/auth_slurm.so \
+ && test -x /opt/slurm/slurm-${SLURM_VERSION}/sbin/sackd \
  && test -e /opt/slurm/slurm-${SLURM_VERSION}/lib64/slurm/accounting_storage_slurmdbd.so
 
 # ---------------------------------------------------------------------------
@@ -107,7 +109,9 @@ RUN groupmod -g $MUNGE_GID munge \
 # unless that user resolves.  SDF hosts create it locally (sdf-ansible
 # install_slurm.yaml), not in LDAP, so the image does the same.
 ARG SLURM_UID=16924
-RUN useradd --system --no-create-home --uid $SLURM_UID --shell /sbin/nologin slurm
+# Group slurm gets the same id, so the sackd sidecar can run as 16924:16924.
+RUN groupadd --system --gid $SLURM_UID slurm \
+ && useradd --system --no-create-home --uid $SLURM_UID --gid $SLURM_UID --shell /sbin/nologin slurm
 
 # The fixed non-root uid jobs-import (and the other daemons) run as: coact-bot
 ARG COACT_BOT_UID=48362
@@ -162,7 +166,10 @@ RUN install -d -m 0755 /data
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY munge-sidecar.sh     /usr/local/bin/munge-sidecar.sh
-RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh /usr/local/bin/munge-sidecar.sh /app/import-jobs.sh \
+# auth/slurm clusters (slurm-int): sackd sidecar instead of munged.
+COPY sackd-sidecar.sh     /usr/local/bin/sackd-sidecar.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh /usr/local/bin/munge-sidecar.sh \
+      /usr/local/bin/sackd-sidecar.sh /app/import-jobs.sh \
       /app/fs-provision.sh
 
 # tini forwards signals and reaps children; the entrypoint execs the
