@@ -16,12 +16,16 @@ ARG no_proxy
 ARG SLURM_VERSION=25.11.8
 ARG SLURM_SHA256=34ace13f81011add6094569d13bfc4006ad8868201c2236e2905443c7e526393
 
-# munge-devel and readline-devel live in CRB.
+# munge-devel and readline-devel live in CRB; libjwt-devel in EPEL.
+# libjwt and json-c are what make configure build auth_slurm and auth_jwt
+# (src/plugins/auth/Makefile.am: `if WITH_JWT ... SUBDIRS += jwt slurm`);
+# without them it silently builds munge only.  auth/slurm is for slurm-int.
 RUN dnf -y install epel-release dnf-plugins-core \
  && dnf config-manager --set-enabled crb \
  && dnf -y --setopt=install_weak_deps=False install \
       gcc make bzip2 perl python3 \
       munge-devel readline-devel \
+      libjwt-devel json-c-devel \
  && dnf clean all
 
 WORKDIR /build
@@ -42,6 +46,7 @@ RUN ./configure \
  && rm -rf /opt/slurm/slurm-${SLURM_VERSION}/share /opt/slurm/slurm-${SLURM_VERSION}/include \
  && test -e /opt/slurm/slurm-${SLURM_VERSION}/lib64/slurm/auth_munge.so \
  && test -e /opt/slurm/slurm-${SLURM_VERSION}/lib64/slurm/auth_slurm.so \
+ && test -e /opt/slurm/slurm-${SLURM_VERSION}/lib64/slurm/auth_jwt.so \
  && test -x /opt/slurm/slurm-${SLURM_VERSION}/sbin/sackd \
  && test -e /opt/slurm/slurm-${SLURM_VERSION}/lib64/slurm/accounting_storage_slurmdbd.so
 
@@ -78,6 +83,8 @@ RUN dnf -y install epel-release \
  && dnf -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs install \
       munge \
       readline \
+      libjwt \
+      json-c \
       openldap-clients \
       krb5-workstation \
       cyrus-sasl-gssapi \
@@ -123,7 +130,10 @@ RUN groupadd --gid $COACT_BOT_GID oh \
 COPY --from=slurm-build /opt/slurm /opt/slurm
 RUN ln -s slurm-${SLURM_VERSION} /opt/slurm/slurm-curr \
  && echo /opt/slurm/slurm-curr/lib64 > /etc/ld.so.conf.d/slurm.conf \
- && ldconfig
+ && ldconfig \
+ && for f in lib64/slurm/auth_munge.so lib64/slurm/auth_slurm.so lib64/slurm/auth_jwt.so sbin/sackd bin/sacct; do \
+      if ldd "/opt/slurm/slurm-curr/$f" | grep 'not found'; then echo "unresolved libraries: $f" >&2; exit 1; fi; \
+    done
 
 # ---------------------------------------------------------------------------
 # Runtime environment
