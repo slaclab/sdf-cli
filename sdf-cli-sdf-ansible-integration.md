@@ -68,7 +68,7 @@ Two long-running daemons watch for approved requests from `coact-api` via **Grap
 | Kubernetes Deployment `coact-user-registration` (coact/deploy) | `sdf_click.py coactd userregistration` | `UserAccount`, `UserChangeShell` requests |
 | `coact-reporegistration-daemon.sh` | `sdf_click.py coactd reporegistration` | `RepoAccount`, `RepoMembership`, `RepoComputeAllocation` requests |
 
-The daemons connect to `coact-api` using a service account password fetched from **Vault** (see the `vault kv get ...` target in the `Makefile`, which writes to `etc/.secrets/password`). Each daemon script runs its command in a restart loop so it recovers automatically from failures. The containerized user-registration daemon takes the password from `COACT_PASSWORD`, reconnects in-process when the websocket drops (`--max-reconnects`), and runs the playbooks' `localhost` plays on sdfmgr002 over SSH (`COACT_ANSIBLE_TARGET`).
+The daemons connect to `coact-api` using a service account password fetched from **Vault** (see the `vault kv get ...` target in the `Makefile`, which writes to `etc/.secrets/password`). Each daemon script runs its command in a restart loop so it recovers automatically from failures. The containerized user-registration daemon takes the password from `COACT_PASSWORD`, reconnects in-process when the websocket drops (`--max-reconnects`), and uses no SSH. With `COACTD_FS_PROVISIONER=k8s-job` it runs the LDAP/Slurm/Grouper tags in-process as coact-bot (`coact_become=false`) and hands the filesystem tags to a per-request `coact-fs-provision` Job (`modules/fsjob.py`, `fs-provision.sh`), passing the `ldap_user_*` facts as extravars with `coact_skip_ldap=true`. See the README.
 
 ---
 
@@ -78,9 +78,9 @@ The following table maps request types to the Ansible playbooks they trigger:
 
 | Request Type | Playbook Invoked | Variables Passed |
 |---|---|---|
-| New user account | `coact/add_user.yaml` | `user`, `user_facility`, `tags=(ldap\|home\|sshkey\|facility\|sssd)` |
+| New user account | `coact/add_user.yaml` | `user`, `user_facility`, `tags=(ldap\|shell\|home\|sshkey\|facility)`; in k8s-job mode `home,sshkey,facility` run in one Job with the `ldap_user_*` facts |
 | Shell change | `set_user_shell.yaml` | `user`, `user_login_shell` |
-| New repo | `coact/add_repo.yaml` | `facility`, `repo` |
+| New repo | `coact/add_repo.yaml` | `facility`, `repo`, `repo_principal`, `repo_users`, `gidNumber`, `groupName`; in k8s-job mode `coact_identity` in-process, then `coact_fs` in a Job |
 | Slurm account allocation | `coact/slurm/ensure-repo.yaml` | `facility`, `repo`, `partition`, `cpus`, `memory`, `nodes`, `gpus`, `state` |
 | Slurm user membership | `coact/slurm/ensure-users.yaml` | `users` (comma-sep), `facility`, `repo`, `partitions`, `state` |
 | NIS/LDAP netgroup | `coact/netgroup.yaml` | `user`, `users`, `name`, `state` |
@@ -128,14 +128,17 @@ coactui (user submits request)
             → run_playbook('coact/add_user.yaml', tags='ldap')
                 → Ansible: kinit (Kerberos), ldapsearch, set_fact LDAP attributes
             → read back ldap facts from runner events
+            → k8s-job: read coact_fs_paths from the ldap run's 'gather fs paths' task and check it
+                       against the Job template (request_fs_paths); a bad list fails here
             → GraphQL mutation: upsert user in coact-api
-            → run_playbook(..., tags='home')    # create /sdf/home/{l}/{user}
-            → run_playbook(..., tags='sshkey')  # generate SSH keys
-            → run_playbook(..., tags='sssd')    # sss_cache -E on all login nodes
+            → run_playbook(..., tags='shell')   # loginShell in LDAP
+            → local:   run_playbook(..., tags='home' / 'sshkey' / 'facility')
+              k8s-job: run_fs_playbook(..., tags='home,sshkey,facility', fs_paths=...)
+                       # one coact-fs-provision Job mounting only those paths (subPath), none if the list is empty
             → GraphQL mutation: mark request complete
 ```
 
-Note that `add_user.yaml` is invoked multiple times with different tags — each tag corresponds to an independent stage of provisioning (LDAP lookup, home directory creation, SSH key generation, facility-specific setup, SSSD cache flush). This allows stages to be retried independently.
+Note that `add_user.yaml` is invoked multiple times with different tags — each tag corresponds to an independent stage of provisioning (LDAP lookup, shell, home directory creation, SSH key generation, facility-specific setup). This allows stages to be retried independently. The SSSD cache flush (`sssd` tag) is no longer run; login nodes see new users when their cache expires.
 
 ---
 

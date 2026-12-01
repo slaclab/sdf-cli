@@ -51,7 +51,7 @@ FROM rockylinux:9
 ARG SLURM_VERSION=25.11.8
 
 LABEL org.opencontainers.image.source=https://github.com/slaclab/sdf-cli
-LABEL org.opencontainers.image.description="Coact daemons (slurm job import, facility overage, user registration)"
+LABEL org.opencontainers.image.description="Coact daemons (slurm job import, facility overage, user registration, filesystem provisioning Jobs)"
 LABEL edu.stanford.slac.slurm.version="${SLURM_VERSION}"
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.12@sha256:73d2665b478d8fa2de1cf105c6841f8e9cb6b09e568fc7700440c09f8fcd7ac4 /uv /uvx /bin/
@@ -64,6 +64,13 @@ ARG no_proxy
 
 # ---------------------------------------------------------------------------
 # OS packages
+#
+# krb5-workstation + cyrus-sasl-gssapi: kinit from the ESO-mounted keytab and
+# `ldapmodify -Y GSSAPI` as coact-bot (the registration Deployment).
+# openssh-clients pulls in openssh, which has ssh-keygen: the fs Job makes the
+# users' ~/.ssh/s3df keys with it.  Nothing in the image uses ssh itself.
+# acl: setfacl/getfacl for ansible.posix.acl on the repo/experiment dirs.
+# util-linux-core: findmnt, for sdf-ansible's wekafs/nfs4 guards in the fs Job.
 # ---------------------------------------------------------------------------
 RUN dnf -y install epel-release \
  && dnf -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs install \
@@ -71,6 +78,9 @@ RUN dnf -y install epel-release \
       readline \
       openldap-clients \
       krb5-workstation \
+      cyrus-sasl-gssapi \
+      acl \
+      util-linux-core \
       openssh-clients \
       python3.12 \
       python3.12-pip \
@@ -134,6 +144,14 @@ RUN uv sync --frozen --no-install-project --no-dev
 COPY . /app
 RUN uv sync --frozen --no-dev
 
+# sdf-ansible's repo/experiment tasks use ansible.posix.acl, which ansible-core
+# does not ship.  Installed system-wide (a default collections path), so it
+# works for coact-bot and for the fs Job alike.
+ARG ANSIBLE_POSIX_VERSION=2.2.2
+RUN ansible-galaxy collection install --no-cache "ansible.posix:==${ANSIBLE_POSIX_VERSION}" \
+      -p /usr/share/ansible/collections \
+ && test -d /usr/share/ansible/collections/ansible_collections/ansible/posix
+
 # ---------------------------------------------------------------------------
 # Identity / auth configuration
 # ---------------------------------------------------------------------------
@@ -144,11 +162,12 @@ RUN install -d -m 0755 /data
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY munge-sidecar.sh     /usr/local/bin/munge-sidecar.sh
-RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh /usr/local/bin/munge-sidecar.sh /app/import-jobs.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh /usr/local/bin/munge-sidecar.sh /app/import-jobs.sh \
+      /app/fs-provision.sh
 
 # tini forwards signals and reaps children; the entrypoint execs the
-# container's command (a CronJob's job, or the long-running registration
-# daemon) so the container exits with that command's own exit code and the
-# command receives SIGTERM directly.
+# container's command (a CronJob's job, the long-running registration daemon,
+# or a coact-fs-provision Job's /app/fs-provision.sh) so the container exits
+# with that command's own exit code and the command receives SIGTERM directly.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["python3", "/app/sdf_click.py", "--help"]

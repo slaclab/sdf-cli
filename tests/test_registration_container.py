@@ -1,6 +1,6 @@
 """
-The pieces the containerized registration daemons depend on: the Ansible target
-extravar, writable runner directories, the password from COACT_PASSWORD, a dry
+The pieces the containerized registration daemons depend on: the filesystem
+provisioner switch (local vs k8s-job), writable runner directories, the password from COACT_PASSWORD, a dry
 run that leaves requests alone, reconnecting when the websocket drops, and
 finishing the current request on SIGTERM.
 """
@@ -21,8 +21,8 @@ from gql import gql  # noqa: E402
 from modules.coactd import Registration, UserRegistration  # noqa: E402
 from modules.utils.graphql import GraphQlSubscriber  # noqa: E402
 
-TARGET = 'sdfmgr002.sdf.slac.stanford.edu'
-RUNNER_ENV = ('COACT_ANSIBLE_RUNNER_PATH', 'COACT_ANSIBLE_ARTIFACT_DIR', 'COACT_ANSIBLE_ROTATE_ARTIFACTS')
+RUNNER_ENV = ('COACT_ANSIBLE_RUNNER_PATH', 'COACT_ANSIBLE_ARTIFACT_DIR', 'COACT_ANSIBLE_ROTATE_ARTIFACTS',
+              'COACTD_LDAP_KEYTAB', 'COACTD_LDAP_PRINCIPAL', 'COACTD_FS_PROVISIONER')
 
 
 @pytest.fixture
@@ -49,22 +49,36 @@ def make_user_registration(**kwargs):
 
 class TestRunPlaybook:
 
-    def test_target_added_to_extravars(self, ansible_run):
-        r = make_user_registration(ansible_target=TARGET)
-        r.run_playbook('set_user_shell.yaml', user='alice', user_login_shell='/bin/zsh')
-        assert ansible_run.call_args.kwargs['extravars'] == {
-            'user': 'alice', 'user_login_shell': '/bin/zsh', 'coact_ansible_target': TARGET,
-        }
-
-    def test_no_target_leaves_extravars_unchanged(self, ansible_run):
+    def test_local_leaves_extravars_unchanged(self, ansible_run):
         r = make_user_registration()
         r.run_playbook('set_user_shell.yaml', user='alice', user_login_shell='/bin/zsh')
         assert ansible_run.call_args.kwargs['extravars'] == {'user': 'alice', 'user_login_shell': '/bin/zsh'}
 
-    def test_empty_target_is_no_target(self, ansible_run):
-        r = make_user_registration(ansible_target='')
+    def test_k8s_job_runs_in_process_without_become(self, ansible_run):
+        r = make_user_registration(fs_provisioner='k8s-job')
+        r.run_playbook('set_user_shell.yaml', user='alice', user_login_shell='/bin/zsh')
+        assert ansible_run.call_args.kwargs['extravars'] == {
+            'user': 'alice', 'user_login_shell': '/bin/zsh', 'coact_become': False,
+        }
+
+    def test_keytab_and_principal_from_env(self, ansible_run, monkeypatch):
+        monkeypatch.setenv('COACTD_LDAP_KEYTAB', '/run/secrets/coact-ldap/keytab')
+        monkeypatch.setenv('COACTD_LDAP_PRINCIPAL', 'coact/registration@SDF.SLAC.STANFORD.EDU')
+        make_user_registration(fs_provisioner='k8s-job').run_playbook('set_user_shell.yaml', user='alice')
+        extravars = ansible_run.call_args.kwargs['extravars']
+        assert extravars['ldap_keytab'] == '/run/secrets/coact-ldap/keytab'
+        assert extravars['ldap_principal'] == 'coact/registration@SDF.SLAC.STANFORD.EDU'
+
+    def test_unknown_provisioner_is_an_error(self):
+        with pytest.raises(ValueError, match='fs_provisioner'):
+            make_user_registration(fs_provisioner='ssh')
+
+    def test_no_ssh_anywhere(self, ansible_run):
+        r = make_user_registration(fs_provisioner='k8s-job')
         r.run_playbook('set_user_shell.yaml', user='alice')
-        assert 'coact_ansible_target' not in ansible_run.call_args.kwargs['extravars']
+        kw = ansible_run.call_args.kwargs
+        assert not any('target' in k or 'remote' in k or 'ssh' in k for k in kw['extravars'])
+        assert not hasattr(r, 'ansible_target')
 
     def test_bare_metal_runner_dirs_by_default(self, ansible_run):
         make_user_registration().run_playbook('set_user_shell.yaml')
@@ -156,17 +170,32 @@ class TestPassword:
     def test_password_from_env(self, command):
         with patch.object(coactd, 'run_registration') as run:
             result = CliRunner().invoke(coactd.coactd, [command],
-                                        env={'COACT_PASSWORD': 'from-env\n', 'COACT_ANSIBLE_TARGET': TARGET}, obj={})
+                                        env={'COACT_PASSWORD': 'from-env\n', 'COACTD_FS_PROVISIONER': 'k8s-job'},
+                                        obj={})
         assert result.exit_code == 0, result.output
         handler = run.call_args.args[0]
         assert handler.resolve_password() == 'from-env'
-        assert handler.ansible_target == TARGET
+        assert handler.fs_provisioner == 'k8s-job'
 
     def test_password_from_command_line(self):
         result, run = self.invoke(['--password', 'from-cli'])
         assert result.exit_code == 0, result.output
         assert run.call_args.args[0].resolve_password() == 'from-cli'
-        assert run.call_args.args[0].ansible_target is None
+        assert run.call_args.args[0].fs_provisioner == 'local'
+
+    @pytest.mark.parametrize('command', ['userregistration', 'reporegistration'])
+    def test_ansible_target_option_is_gone(self, command):
+        with patch.object(coactd, 'run_registration') as run:
+            result = CliRunner().invoke(coactd.coactd, [command, '--ansible-target', 'sdfmgr002'],
+                                        env={'COACT_PASSWORD': 'pw'}, obj={})
+        assert result.exit_code == 2
+        assert 'No such option' in result.output
+        run.assert_not_called()
+
+    def test_bad_provisioner_is_a_usage_error(self):
+        result, run = self.invoke(['--password', 'pw', '--fs-provisioner', 'ssh'])
+        assert result.exit_code == 2
+        run.assert_not_called()
 
     def test_missing_password_is_an_error(self):
         result, run = self.invoke([])

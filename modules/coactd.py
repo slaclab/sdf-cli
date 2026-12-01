@@ -38,6 +38,7 @@ import ansible_runner
 # Import base classes from modules.base
 from .base import GraphQlMixin, common_options, configure_logging_from_verbose, graphql_options
 from .utils.graphql import GraphQlSubscriber
+from .fsjob import FacilityIdsError, facility_extravars, load_facility_ids
 
 # Using loguru logger
 
@@ -106,13 +107,43 @@ class RequestStatus(str, Enum):
     INCOMPLETE = 'Incomplete'
 
 
+FS_PROVISIONERS = ('local', 'k8s-job')
+
+
 class AnsibleRunner:
-    """Mixin class for running Ansible playbooks."""
+    """Mixin class for running Ansible playbooks.
+
+    fs_provisioner picks where the filesystem half of a playbook (sdf-ansible's
+    coact_fs tasks) runs:
+      local    in-process, like everything else, as on bare metal (root on sdfmgr002);
+      k8s-job  in a short-lived coact-fs-provision Job (modules/fsjob.py), because the
+               registration Deployment is coact-bot with no capabilities.  Every
+               in-process run then passes coact_become=false, plus the keytab and
+               principal from COACTD_LDAP_KEYTAB / COACTD_LDAP_PRINCIPAL when set.
+    Neither mode uses SSH.
+    """
     # Using loguru logger
     ident = None
-    # The host the playbooks' "localhost" plays run on (sdf-ansible's
-    # coact_ansible_target).  None keeps them on localhost, as on bare metal.
-    ansible_target: Optional[str] = None
+    fs_provisioner: str = 'local'
+    fs_job_runner = None
+    # k8s-job only: the fixed facility uids/gids (COACTD_FACILITY_IDS) the Job
+    # needs, since it has no NSS to resolve psdatmgr, ps-data, ...
+    facility_ids: dict = {}
+
+    def fs_facility_vars(self, facility: str, repo: Optional[str] = None) -> dict:
+        """The fixed facility ids for a filesystem Job (fsjob.facility_extravars)."""
+        return facility_extravars(self.facility_ids, facility, repo)
+
+    def in_process_extravars(self) -> dict:
+        """Extravars every in-process run gets on top of its own."""
+        extra = {}
+        if self.fs_provisioner == 'k8s-job':
+            extra['coact_become'] = False
+        if os.environ.get('COACTD_LDAP_KEYTAB'):
+            extra['ldap_keytab'] = os.environ['COACTD_LDAP_KEYTAB']
+        if os.environ.get('COACTD_LDAP_PRINCIPAL'):
+            extra['ldap_principal'] = os.environ['COACTD_LDAP_PRINCIPAL']
+        return extra
 
     def run_playbook(
         self,
@@ -126,8 +157,7 @@ class AnsibleRunner:
         # The handler's own --dry-run always wins, so a caller that forgets to
         # pass dry_run cannot run a playbook during a dry run.
         dry_run = dry_run or getattr(self, 'dry_run', False)
-        if self.ansible_target:
-            kwargs['coact_ansible_target'] = self.ansible_target
+        kwargs.update(self.in_process_extravars())
         settings = ansible_runner_settings()
         if private_data_dir is not None:
             settings['private_data_dir'] = private_data_dir
@@ -148,6 +178,81 @@ class AnsibleRunner:
         else:
             self.logger.warning(f"dry run: not running playbook {playbook} tags={tags} extravars={kwargs}")
             return None
+
+    def fs_jobs(self):
+        if self.fs_job_runner is None:
+            from .fsjob import FsJobRunner
+            self.fs_job_runner = FsJobRunner(log=self.logger)
+        return self.fs_job_runner
+
+    def run_fs_playbook(self, playbook: str, tags: str, fs_paths: Optional[list] = None,
+                        dry_run: bool = False, **kwargs) -> None:
+        """Run filesystem tags: in-process (local) or as a coact-fs-provision Job (k8s-job).
+
+        In k8s-job mode kwargs are the Job's only input: fsjob validates every one,
+        and the caller must include the ldap_user_* facts, since the Job runs with
+        coact_skip_ldap=true.  fs_paths (from request_fs_paths()) is the request's
+        coact_fs_paths: the Job mounts exactly those directories, and an empty
+        list means there is nothing to do, so no Job.  A Job that does not
+        succeed raises, so the request ends Incomplete.
+        """
+        if self.fs_provisioner != 'k8s-job':
+            self.run_playbook(playbook, tags=tags, dry_run=dry_run, **kwargs)
+            return
+        if dry_run or getattr(self, 'dry_run', False):
+            self.logger.warning(f"dry run: not creating a filesystem Job for {playbook} tags={tags} extravars={kwargs}")
+            return
+        if fs_paths is None:
+            raise RuntimeError(f"no coact_fs_paths for {playbook} tags={tags}: the Job's mounts are per request")
+        if not fs_paths:
+            self.logger.info(f"{playbook} tags={tags}: '{self.FS_PATHS_TASK}' listed no directories; no filesystem Job")
+            return
+        self.fs_jobs().run(str(self.ident), playbook, tags, kwargs, fs_paths)
+
+    # The identity task (add_user.yaml tags ldap, add_repo.yaml tags
+    # coact_identity) that lists the directories this request's filesystem
+    # tasks touch, as fact coact_fs_paths: [{path, read_only}].
+    FS_PATHS_TASK = 'gather fs paths'
+    FS_PATHS_FACT = 'coact_fs_paths'
+
+    # The events a task's outcome on a host is reported in.  ansible-runner's
+    # runner_on_skipped carries no 'res', so playbook_task_res() cannot see it.
+    TASK_RESULT_EVENTS = ('runner_on_ok', 'runner_on_skipped', 'runner_on_failed', 'runner_on_unreachable')
+
+    def request_fs_paths(self, runner, what: str) -> Optional[list]:
+        """coact_fs_paths from the single ok result of 'gather fs paths' in an in-process run.
+
+        Searched by task name across plays.  No result, a skip, or more than
+        one ok result raises (the request ends Incomplete): the Job's mounts
+        must come from exactly one answer.  The list is then checked against
+        the Job template (fsjob.plan_mounts), so a bad path also fails here,
+        before anything is written to coact.  None for a dry run.
+        """
+        if runner is None:  # dry run
+            return None
+        oks, others = [], []
+        for e in getattr(runner, 'events', None) or []:
+            data = e.get('event_data') or {}
+            if e.get('event') not in self.TASK_RESULT_EVENTS or data.get('task') != self.FS_PATHS_TASK:
+                continue
+            (oks if e['event'] == 'runner_on_ok' and not (data.get('res') or {}).get('skipped') else others).append(e)
+        if others:
+            raise RuntimeError(f"'{self.FS_PATHS_TASK}' did not succeed for {what} ({others[-1]['event']}); "
+                               f"cannot tell which directories the filesystem Job may mount")
+        if len(oks) != 1:
+            raise RuntimeError(f"'{self.FS_PATHS_TASK}' reported {len(oks)} ok results for {what}, expected exactly one; "
+                               f"cannot tell which directories the filesystem Job may mount")
+        res = oks[0]['event_data'].get('res') or {}
+        facts = res.get('ansible_facts') or {}
+        if self.FS_PATHS_FACT not in facts:
+            raise RuntimeError(f"'{self.FS_PATHS_TASK}' did not set {self.FS_PATHS_FACT} for {what}")
+        paths = facts[self.FS_PATHS_FACT]
+        try:
+            self.fs_jobs().plan(paths)
+        except Exception as e:
+            raise RuntimeError(f"bad {self.FS_PATHS_FACT} for {what}: {e}") from e
+        self.logger.info(f"{what}: filesystem Job paths {paths}")
+        return paths
 
     def playbook_events(self, runner: ansible_runner.runner.Runner) -> dict:
         for e in runner.events:
@@ -227,14 +332,28 @@ class Registration(GraphQlSubscriber, AnsibleRunner):
     CONNECTION_ERRORS = (TransportError, WebSocketException, OSError, asyncio.TimeoutError)
 
     def __init__(self, username: str, client_name: str, password: str,
-                 dry_run: bool = False, grouper_password_file: str = None, ansible_target: str = None):
+                 dry_run: bool = False, grouper_password_file: str = None, fs_provisioner: str = 'local',
+                 facility_ids: Optional[dict] = None):
         self.logger = logger
         self.username = username
         self.password = password
         self.client_name = client_name
         self.dry_run = dry_run
         self.grouper_password_file = grouper_password_file
-        self.ansible_target = ansible_target or None
+        if fs_provisioner not in FS_PROVISIONERS:
+            raise ValueError(f"fs_provisioner must be one of {', '.join(FS_PROVISIONERS)}, not {fs_provisioner!r}")
+        self.fs_provisioner = fs_provisioner
+        if fs_provisioner == 'k8s-job':
+            # Fail at startup, not on the first lcls request.
+            if facility_ids is None:
+                path = os.environ.get('COACTD_FACILITY_IDS')
+                if not path:
+                    raise FacilityIdsError("COACTD_FS_PROVISIONER=k8s-job needs COACTD_FACILITY_IDS "
+                                           "(the coact-facility-ids ConfigMap's facility-ids.yaml)")
+                facility_ids = load_facility_ids(path)
+            self.facility_ids = facility_ids
+        else:
+            self.facility_ids = facility_ids or {}
         self.stopping = False
         self.busy = False
 
@@ -312,8 +431,7 @@ class Registration(GraphQlSubscriber, AnsibleRunner):
             # mutations are logged and skipped.
             self.back_channel = DryRunBackChannel(self.back_channel, self.logger)
             self.logger.warning("dry run: no playbooks run, no coact mutations sent, and requests are left as they are")
-        if self.ansible_target:
-            self.logger.info(f"ansible plays target {self.ansible_target}")
+        self.logger.info(f"filesystem provisioner: {self.fs_provisioner}")
 
         for req_id, op_type, req_type, approval, req in self.subscribe(
             self.SUBSCRIPTION_STR,
@@ -436,11 +554,13 @@ def registration_options(f):
         help='Do not run any ansible playbooks, send any coact mutations, or mark any requests Complete/Incomplete'
     )(f)
     f = click.option(
-        '--ansible-target',
-        envvar='COACT_ANSIBLE_TARGET',
-        default=None,
+        '--fs-provisioner',
+        envvar='COACTD_FS_PROVISIONER',
+        type=click.Choice(FS_PROVISIONERS),
+        default='local',
         show_envvar=True,
-        help="Host the playbooks' localhost plays run on over SSH (default: localhost)"
+        show_default=True,
+        help='Where filesystem tasks run: local (in-process, bare metal) or k8s-job (a coact-fs-provision Job)'
     )(f)
     f = click.option(
         '--max-reconnects',
@@ -518,7 +638,7 @@ class UserRegistration(Registration):
         self.logger.info(f"Changing shell for user {user} using {playbook}")
         if self.dry_run:
             self.logger.warning(f"dry run: would run {playbook} with user={user} user_login_shell={shell} "
-                                f"on {self.ansible_target or 'localhost'}, then set the shell in coact")
+                                f"in-process (an LDAP change only), then set the shell in coact")
             return True
         runner = self.run_playbook(playbook, user=user, user_login_shell=shell)
         user_id = self.back_channel.execute(
@@ -527,21 +647,32 @@ class UserRegistration(Registration):
         )
         return True
 
+    # add_user.yaml's filesystem tags, in the order they ran on bare metal.
+    # (facility.yml is tagged home as well as facility, as it always was.)
+    NEW_USER_FS_TAGS = ('home', 'sshkey', 'facility')
+    # The 'gather user ldap facts' results the filesystem Job gets as extravars,
+    # since it runs with coact_skip_ldap=true.
+    LDAP_FACTS = ('ldap_user_uidNumber', 'ldap_user_gidNumber', 'ldap_user_homedir',
+                  'ldap_user_default_shell', 'ldap_user_gecos')
+
     def do_new_user(self, user: str, eppn: str, facility: str, playbook: str = "coact/add_user.yaml") -> bool:
         self.logger.info(f"Creating user {user} at facility {facility} using {playbook}")
         if self.dry_run:
             # The ldap facts the coact records are built from only exist after a real run.
-            self.logger.warning(f"dry run: would run {playbook} with user={user} user_facility={facility} "
-                                f"tags ldap,shell,home,sshkey,facility,sssd on {self.ansible_target or 'localhost'}, "
+            where = ('one coact-fs-provision Job' if self.fs_provisioner == 'k8s-job' else 'in-process')
+            self.logger.warning(f"dry run: would run {playbook} with user={user} user_facility={facility}: "
+                                f"tags ldap,shell in-process, tags {','.join(self.NEW_USER_FS_TAGS)} {where}; "
                                 f"then upsert the user, storage and default repo membership in coact")
             return True
 
         # enable ldap
         runner = self.run_playbook(playbook, user=user, user_facility=facility, tags='ldap')
-        self.logger.error(f"FACTS: {self.playbook_task_res(runner, 'Create user', 'gather user ldap facts')}")
         ldap_facts = self.playbook_task_res(runner, 'Create user', 'gather user ldap facts')['ansible_facts']
-        shell = self.run_playbook(playbook, user=user, user_facility=facility, tags='shell')
         self.logger.debug(f"ldap facts: {ldap_facts}")
+        fs_paths = None
+        if self.fs_provisioner == 'k8s-job':
+            fs_paths = self.request_fs_paths(runner, f"new user {user} at {facility}")
+        shell = self.run_playbook(playbook, user=user, user_facility=facility, tags='shell')
 
         user_create_req = {
             'user': {
@@ -560,10 +691,6 @@ class UserRegistration(Registration):
         # record the user's gids in coact now, before any repo membership change can $addToSet on top of them
         self.record_posix_init(user)
 
-        # configure home directory
-        runner = self.run_playbook(playbook, user=user, user_facility=facility, tags='home', force_copy_skel=False)
-
-        # user storage
         user_storage_req = {
             'user': {
                 'username': user,
@@ -576,17 +703,26 @@ class UserRegistration(Registration):
                 'rootfolder': ldap_facts['ldap_user_homedir'],
             }
         }
-        self.logger.debug(f"upserting user storage record {user_storage_req}")
-        self.back_channel.execute(self.USER_STORAGE_GQL, user_storage_req)
 
-        # sshkeys
-        runner = self.run_playbook(playbook, user=user, user_facility=facility, tags='sshkey')
+        if self.fs_provisioner == 'k8s-job':
+            # home dir, scratch, ssh key and facility dirs: one Job, no credentials.
+            self.run_fs_playbook(playbook, tags=','.join(self.NEW_USER_FS_TAGS), fs_paths=fs_paths,
+                                 user=user, user_facility=facility, force_copy_skel=False,
+                                 **{k: ldap_facts[k] for k in self.LDAP_FACTS},
+                                 **self.fs_facility_vars(facility))
+            self.logger.debug(f"upserting user storage record {user_storage_req}")
+            self.back_channel.execute(self.USER_STORAGE_GQL, user_storage_req)
+        else:
+            # configure home directory
+            self.run_playbook(playbook, user=user, user_facility=facility, tags='home', force_copy_skel=False)
+            self.logger.debug(f"upserting user storage record {user_storage_req}")
+            self.back_channel.execute(self.USER_STORAGE_GQL, user_storage_req)
+            # sshkeys
+            self.run_playbook(playbook, user=user, user_facility=facility, tags='sshkey')
+            # do any facility specific tasks
+            self.run_playbook(playbook, user=user, user_facility=facility, tags='facility')
 
-        # do any facility specific tasks
-        runner = self.run_playbook(playbook, user=user, user_facility=facility, tags='facility')
-
-        # clear the sssd cache to allow users to log in immediately
-        runner = self.run_playbook(playbook, user=user, user_facility=facility, tags='sssd')
+        # No SSSD flush: the login nodes pick the user up when their cache expires.
 
         # always register user with the facility's default Repo
         add_user_req = {
@@ -603,7 +739,7 @@ class UserRegistration(Registration):
 @common_options
 @registration_options
 @click.pass_context
-def user_registration(ctx, verbose, username, password, client_name, dry_run, ansible_target, max_reconnects):
+def user_registration(ctx, verbose, username, password, client_name, dry_run, fs_provisioner, max_reconnects):
     """Workflow for user creation and shell changes.
 
     Handles UserAccount and UserChangeShell request types.
@@ -611,13 +747,16 @@ def user_registration(ctx, verbose, username, password, client_name, dry_run, an
     configure_logging_from_verbose(verbose)
     ctx.obj['verbose'] = verbose
 
-    handler = UserRegistration(
-        username=username,
-        password=password,
-        client_name=client_name or 'sdf-bot-UserRegistration',
-        dry_run=dry_run,
-        ansible_target=ansible_target
-    )
+    try:
+        handler = UserRegistration(
+            username=username,
+            password=password,
+            client_name=client_name or 'sdf-bot-UserRegistration',
+            dry_run=dry_run,
+            fs_provisioner=fs_provisioner
+        )
+    except FacilityIdsError as e:
+        raise click.ClickException(str(e)) from e
     run_registration(handler, max_reconnects)
 
 
@@ -852,8 +991,7 @@ class RepoRegistration(Registration):
             ) from e
 
         # run the facility tasks for this repo
-        self.run_playbook(
-            "coact/add_repo.yaml",
+        repo_vars = dict(
             facility=facility,
             repo=repo,
             repo_principal=principal,
@@ -861,6 +999,17 @@ class RepoRegistration(Registration):
             gidNumber=repo_gid,
             groupName=grouper_name
         )
+        if self.fs_provisioner == 'k8s-job':
+            # Fixed facility ids first: an unknown lcls instrument fails the
+            # request before anything is created.
+            fs_ids = self.fs_facility_vars(facility, repo)
+            # LDAP/Slurm here, then the repo/experiment dirs in a Job.
+            runner = self.run_playbook("coact/add_repo.yaml", tags='coact_identity', **repo_vars)
+            fs_ids.update(self.repo_fs_ids(runner, facility, repo))
+            fs_paths = self.request_fs_paths(runner, f"new repo {facility}:{repo}")
+            self.run_fs_playbook("coact/add_repo.yaml", tags='coact_fs', fs_paths=fs_paths, **repo_vars, **fs_ids)
+        else:
+            self.run_playbook("coact/add_repo.yaml", **repo_vars)
 
         leaders = repo_leaders
         users = repo_users
@@ -925,6 +1074,51 @@ class RepoRegistration(Registration):
                 self.logger.warning(f"Failed to create posixgroup feature for {facility}:{repo}: {e}")
 
         return True
+
+    # add_repo.yaml's play, and its identity task that looks up the per-request
+    # ids the filesystem Job needs (it has no LDAP).
+    ADD_REPO_PLAY = 'Create a facility repo'
+    REPO_FS_IDS_TASK = 'gather repo fs ids'
+    REPO_FS_IDS = {'lcls': 'lcls_repo_gid', 'lsstsci': 'repo_principal_uidNumber'}
+
+    def playbook_task_result(self, runner, play: str, task: str):
+        """(event name, res) of the last result for this task, or None if the task never reported one."""
+        found = None
+        for e in getattr(runner, 'events', None) or []:
+            data = e.get('event_data') or {}
+            if e.get('event') in self.TASK_RESULT_EVENTS and data.get('play') == play and data.get('task') == task:
+                found = (e['event'], data.get('res') or {})
+        return found
+
+    def repo_fs_ids(self, runner, facility: str, repo: str) -> dict:
+        """lcls_repo_gid / repo_principal_uidNumber from the in-process coact_identity run.
+
+        Only lcls and lsstsci need one, and only the key that facility needs is
+        passed on.  sdf-ansible deliberately skips the task for repos whose fs
+        tasks are skipped too (default, lcls data and ps-*, lsstsci data): a
+        skipped result means no ids are needed.  A task that ran without setting
+        the key, or that never reported at all, fails the request here, with a
+        clear note, rather than in the Job.  The value is passed as is (a string
+        on ansible-core 2.16); fsjob's validation turns it into an int.
+        """
+        if runner is None:  # dry run
+            return {}
+        key = self.REPO_FS_IDS.get(facility.lower())
+        if key is None:
+            return {}
+        result = self.playbook_task_result(runner, self.ADD_REPO_PLAY, self.REPO_FS_IDS_TASK)
+        if result is None:
+            raise RuntimeError(f"add_repo.yaml's '{self.REPO_FS_IDS_TASK}' task did not run for {facility}:{repo} "
+                               f"(play '{self.ADD_REPO_PLAY}'); cannot create the repo directories without {key}")
+        event, res = result
+        if event == 'runner_on_skipped' or res.get('skipped'):
+            self.logger.info(f"'{self.REPO_FS_IDS_TASK}' skipped for {facility}:{repo}: no repo fs ids needed")
+            return {}
+        value = (res.get('ansible_facts') or {}).get(key)
+        if value in (None, ''):
+            raise RuntimeError(f"add_repo.yaml's '{self.REPO_FS_IDS_TASK}' task did not set {key} "
+                               f"for {facility}:{repo}; cannot create the repo directories without it")
+        return {key: value}
 
     def extract_grouper_values(self, runner: ansible_runner.runner.Runner, default_group_name: str = ""):
         """Extract gid and group name from grouper playbook events.
@@ -1376,7 +1570,7 @@ class RepoRegistration(Registration):
     help='Path to file containing the Grouper service account password'
 )
 @click.pass_context
-def repo_registration(ctx, verbose, username, password, client_name, dry_run, ansible_target,
+def repo_registration(ctx, verbose, username, password, client_name, dry_run, fs_provisioner,
                       max_reconnects, grouper_password_file):
     """Workflow for repository maintenance.
 
@@ -1386,14 +1580,17 @@ def repo_registration(ctx, verbose, username, password, client_name, dry_run, an
     configure_logging_from_verbose(verbose)
     ctx.obj['verbose'] = verbose
 
-    handler = RepoRegistration(
-        username=username,
-        password=password,
-        client_name=client_name or 'sdf-bot-RepoRegistration',
-        dry_run=dry_run,
-        grouper_password_file=grouper_password_file,
-        ansible_target=ansible_target
-    )
+    try:
+        handler = RepoRegistration(
+            username=username,
+            password=password,
+            client_name=client_name or 'sdf-bot-RepoRegistration',
+            dry_run=dry_run,
+            grouper_password_file=grouper_password_file,
+            fs_provisioner=fs_provisioner
+        )
+    except FacilityIdsError as e:
+        raise click.ClickException(str(e)) from e
     run_registration(handler, max_reconnects)
 
 
