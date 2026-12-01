@@ -28,6 +28,25 @@ extravars=$3
 [[ "$tags" =~ ^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$ ]] || die "bad tags: ${tags}"
 [[ "$extravars" == \{*\} ]] || die "extravars must be a JSON object"
 
+# Fail closed unless every filesystem the Job mounts under /sdf or /fs is the
+# native weka client: on an NFS client root is squashed (chown fails part-way)
+# and a hostPath on the wrong node is just the node's local disk.  Bind mounts
+# (/sdf/sw, the per-request subPaths) report the underlying fstype.
+# COACT_FS_MOUNTINFO exists for the tests only.
+required_fstype=wekafs
+mounts=0
+# mountinfo: field 5 is the mount point; the fstype follows the "-" separator.
+while read -r -a f; do
+    mountpoint=${f[4]} fstype=
+    for ((i = 6; i < ${#f[@]} - 1; i++)); do
+        [ "${f[i]}" = "-" ] && { fstype=${f[i + 1]}; break; }
+    done
+    case "$mountpoint" in /sdf|/sdf/*|/fs|/fs/*) ;; *) continue ;; esac
+    [ "$fstype" = "$required_fstype" ] || die "${mountpoint} is ${fstype:-unknown}, not ${required_fstype}"
+    mounts=$((mounts + 1))
+done < "${COACT_FS_MOUNTINFO:-/proc/self/mountinfo}"
+[ "$mounts" -gt 0 ] || die "no /sdf or /fs mounts: nothing to provision"
+
 cd "$PROJECT_DIR"
 [ -f "$playbook" ] || die "no playbook ${playbook} in ${PROJECT_DIR}"
 

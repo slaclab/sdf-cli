@@ -126,7 +126,7 @@ class TestNewUser:
 
         r.fs_job_runner.run.assert_called_once()
         req_id, playbook, tags, extravars, fs_paths = r.fs_job_runner.run.call_args.args
-        assert (req_id, playbook, tags) == ('6553f0c2a1b2c3d4e5f60718', 'coact/add_user.yaml', 'home,sshkey,facility')
+        assert (req_id, playbook, tags) == ('6553f0c2a1b2c3d4e5f60718', 'coact/add_user.yaml', 'home,facility')
         assert fs_paths == FS_PATHS
         r.fs_job_runner.plan.assert_called_once_with(FS_PATHS)  # checked right after the ldap run
         # the fixed lcls ids, but no instrument gid: a user has no repo
@@ -513,7 +513,7 @@ def test_render_sample_user_account_job(ansible_run, capsys):
 
     (job,) = rendered
     container = job['spec']['template']['spec']['containers'][0]
-    assert container['args'][:3] == ['/app/fs-provision.sh', 'coact/add_user.yaml', 'home,sshkey,facility']
+    assert container['args'][:3] == ['/app/fs-provision.sh', 'coact/add_user.yaml', 'home,facility']
     assert json.loads(container['args'][3])['ldap_user_uidNumber'] == 12345
     assert job['metadata']['labels']['coact.slac.stanford.edu/request-id'] == '6553f0c2a1b2c3d4e5f60718'
     with capsys.disabled():

@@ -78,7 +78,7 @@ The following table maps request types to the Ansible playbooks they trigger:
 
 | Request Type | Playbook Invoked | Variables Passed |
 |---|---|---|
-| New user account | `coact/add_user.yaml` | `user`, `user_facility`, `tags=(ldap\|shell\|home\|sshkey\|facility)`; in k8s-job mode `home,sshkey,facility` run in one Job with the `ldap_user_*` facts |
+| New user account | `coact/add_user.yaml` | `user`, `user_facility`, `tags=(ldap\|shell\|home\|sshkey\|facility)`; in k8s-job mode `home,facility` run in one Job (no `sshkey`) with the `ldap_user_*` facts |
 | Shell change | `set_user_shell.yaml` | `user`, `user_login_shell` |
 | New repo | `coact/add_repo.yaml` | `facility`, `repo`, `repo_principal`, `repo_users`, `gidNumber`, `groupName`; in k8s-job mode `coact_identity` in-process, then `coact_fs` in a Job |
 | Slurm account allocation | `coact/slurm/ensure-repo.yaml` | `facility`, `repo`, `partition`, `cpus`, `memory`, `nodes`, `gpus`, `state` |
@@ -133,7 +133,7 @@ coactui (user submits request)
             → GraphQL mutation: upsert user in coact-api
             → run_playbook(..., tags='shell')   # loginShell in LDAP
             → local:   run_playbook(..., tags='home' / 'sshkey' / 'facility')
-              k8s-job: run_fs_playbook(..., tags='home,sshkey,facility', fs_paths=...)
+              k8s-job: run_fs_playbook(..., tags='home,facility', fs_paths=...)
                        # one coact-fs-provision Job mounting only those paths (subPath), none if the list is empty
             → GraphQL mutation: mark request complete
 ```

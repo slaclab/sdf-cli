@@ -196,7 +196,7 @@ class TestValidation:
 class TestBuildJob:
 
     def test_shape(self, template):
-        job = build_job(template, '6553f0c2a1b2c3d4e5f60718', 'coact/add_user.yaml', 'home,sshkey,facility',
+        job = build_job(template, '6553f0c2a1b2c3d4e5f60718', 'coact/add_user.yaml', 'home,facility',
                         USER_VARS, USER_PATHS)
         assert 'name' not in job['metadata']
         assert job['metadata']['generateName'] == 'coact-fs-'
@@ -206,7 +206,7 @@ class TestBuildJob:
             'coact.slac.stanford.edu/request-id': '6553f0c2a1b2c3d4e5f60718',
         }
         args = job['spec']['template']['spec']['containers'][0]['args']
-        assert args[:3] == ['/app/fs-provision.sh', 'coact/add_user.yaml', 'home,sshkey,facility']
+        assert args[:3] == ['/app/fs-provision.sh', 'coact/add_user.yaml', 'home,facility']
         assert len(args) == 4
         assert json.loads(args[3]) == dict(USER_VARS, ldap_user_uidNumber=12345, ldap_user_gidNumber=1126,
                                            coact_fs_paths=sorted(USER_PATHS, key=lambda e: e['path']))
@@ -254,7 +254,7 @@ def volumes_of(job):
 HOME = p('/sdf/home/a/alice')
 SCRATCH = p('/sdf/scratch/users/a/alice')
 FS_CASES = {
-    # add_user.yaml, tags home,sshkey,facility; facilities with empty task
+    # add_user.yaml, tags home,facility; facilities with empty task
     # files (lcls, ad, cds, ...) list only the three common entries
     'user-lcls': ([HOME, SCRATCH, SKEL], {}),
     'user-atlas': ([HOME, SCRATCH, SKEL, p('/sdf/data/atlas/u/alice')], {}),
@@ -315,7 +315,7 @@ class TestMounts:
         assert (m['name'], m['subPath'], m['readOnly']) == ('sdf-group-cryoem', 'g', False)
 
     def test_user_mounts_in_detail(self, template):
-        job = build_job(template, 'req1', 'coact/add_user.yaml', 'home,sshkey,facility', USER_VARS, USER_PATHS)
+        job = build_job(template, 'req1', 'coact/add_user.yaml', 'home,facility', USER_VARS, USER_PATHS)
         assert job['spec']['template']['spec']['containers'][0]['volumeMounts'] == [
             {'name': 'tmp', 'mountPath': '/tmp'},
             {'name': 'sdf-home', 'mountPath': '/sdf/home/a/alice', 'subPath': 'a/alice', 'readOnly': False},
