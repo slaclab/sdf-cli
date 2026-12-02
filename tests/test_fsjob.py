@@ -118,9 +118,9 @@ class TestValidation:
         v = validate_extravars(dict(REPO_VARS, facility='lcls', repo='xppx12345', gidNumber=None, groupName=''))
         assert v['gidNumber'] is None and v['groupName'] == ''
 
-    def test_repo_users_with_uids(self):
-        v = validate_extravars(dict(REPO_VARS, repo_users=[{'username': 'bob', 'uidNumber': '23456'}]))
-        assert v['repo_users'] == [{'username': 'bob', 'uidNumber': 23456}]
+    def test_repo_users_must_be_usernames(self):
+        with pytest.raises(ValueError, match='repo_users'):
+            validate_extravars(dict(REPO_VARS, repo_users=[{'username': 'bob', 'uidNumber': '23456'}]))
 
     @pytest.mark.parametrize('user', ['Alice', '1alice', 'al ice', 'alice;rm -rf /', '../root', '', 'a' * 33,
                                       'alice\n', None, 12345])
@@ -213,7 +213,7 @@ class TestBuildJob:
     def test_only_generate_name_labels_args_mounts_and_volumes_change(self, template):
         job = build_job(template, 'req1', 'coact/add_repo.yaml', 'coact_fs', REPO_VARS, REPO_PATHS)
         expected = copy.deepcopy(template)
-        del expected['metadata']['name']
+        expected['metadata'].pop('name', None)
         expected['metadata']['generateName'] = 'coact-fs-'
         expected['metadata']['labels']['coact.slac.stanford.edu/request-id'] = 'req1'
         pod = expected['spec']['template']['spec']

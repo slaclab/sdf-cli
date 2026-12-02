@@ -156,19 +156,7 @@ def _bool(key: str, v: Any) -> bool:
 def _repo_users(key: str, v: Any) -> list:
     if not isinstance(v, list):
         raise ValueError(f"{key} must be a list of usernames")
-    out = []
-    for u in v:
-        if isinstance(u, dict):
-            # {username, uidNumber}: allowed for the fs tasks if they ever need uids.
-            if set(u) - {'username', 'uidNumber'}:
-                raise ValueError(f"{key} entry {u!r} has unexpected keys")
-            entry = {'username': _username(f'{key}.username', u.get('username'))}
-            if 'uidNumber' in u:
-                entry['uidNumber'] = _id(f'{key}.uidNumber', u['uidNumber'])
-            out.append(entry)
-        else:
-            out.append(_username(key, u))
-    return out
+    return [_username(key, u) for u in v]
 
 
 # Every extravar the Job may receive, and how to check it.  Anything else is

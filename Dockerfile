@@ -74,8 +74,6 @@ ARG no_proxy
 #
 # krb5-workstation + cyrus-sasl-gssapi: kinit from the ESO-mounted keytab and
 # `ldapmodify -Y GSSAPI` as coact-bot (the registration Deployment).
-# openssh-clients pulls in openssh, which has ssh-keygen: the fs Job makes the
-# users' ~/.ssh/s3df keys with it.  Nothing in the image uses ssh itself.
 # acl: setfacl/getfacl for ansible.posix.acl on the repo/experiment dirs.
 # util-linux-core: findmnt, for sdf-ansible's wekafs/nfs4 guards in the fs Job.
 # ---------------------------------------------------------------------------
@@ -90,7 +88,6 @@ RUN dnf -y install epel-release \
       cyrus-sasl-gssapi \
       acl \
       util-linux-core \
-      openssh-clients \
       python3.12 \
       python3.12-pip \
       tini \
