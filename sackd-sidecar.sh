@@ -53,9 +53,20 @@ run() {
     local conf="${SLURM_CONF:-/etc/slurm/slurm.conf}"
     [ -r "$conf" ] || { log "no readable slurm.conf at ${conf}"; exit 1; }
     log "starting sackd (RUNTIME_DIRECTORY=${RUNTIME_DIRECTORY}, conf ${conf})"
-    exec /opt/slurm/slurm-curr/sbin/sackd -D \
+    # Not exec: the sidecar's `command:` bypasses tini, so an exec'd sackd
+    # would be PID 1, and PID 1 ignores SIGTERM unless it handles it -- sackd
+    # only shuts down cleanly on SIGINT.  Kubernetes stops a native sidecar
+    # with SIGTERM once the job container exits, so without this every Job
+    # waited out terminationGracePeriodSeconds (30s) and then SIGKILLed sackd.
+    /opt/slurm/slurm-curr/sbin/sackd -D \
         -f "$conf" \
-        --key-file "$SLURM_KEY_DIR/slurm.key"
+        --key-file "$SLURM_KEY_DIR/slurm.key" &
+    local pid=$! status=0
+    trap 'log "stopping sackd"; kill -INT "$pid" 2>/dev/null || true' TERM INT
+    # A trapped signal interrupts `wait`; wait again for sackd itself.
+    wait "$pid" || status=$?
+    if kill -0 "$pid" 2>/dev/null; then status=0; wait "$pid" || status=$?; fi
+    exit "$status"
 }
 
 case "${1:-}" in
