@@ -17,6 +17,12 @@ dependencies = [
     "loguru>=0.7.0",
     # ansible-runner 2.3.1 imports pkg_resources, which setuptools 81 dropped.
     "setuptools<81",
+    # ansible-runner does not ship ansible-playbook; without this the image
+    # only had it through the test extra (ansible-lint), which it does not install.
+    "ansible-core>=2.21,<2.22",
+    # coactd's k8s-job filesystem provisioner (modules/fsjob.py) creates Jobs
+    # with the in-cluster config.
+    "kubernetes>=31,<36",
 ]
 
 [project.optional-dependencies]
