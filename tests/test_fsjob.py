@@ -40,8 +40,7 @@ REPO_VARS = {
     'gidNumber': '54321', 'groupName': 'sdf-cryoem-ct-test',
 }
 
-# coact_fs_paths, as sdf-ansible's 'gather fs paths' would list them
-# (best reading of the playbooks; reconcile with t5p's report).
+# coact_fs_paths, as sdf-ansible's 'gather fs paths' lists them.
 SKEL = {'path': '/sdf/sw/scs/user/skel', 'read_only': True}
 USER_PATHS = [
     {'path': '/sdf/home/a/alice', 'read_only': False},
@@ -50,7 +49,7 @@ USER_PATHS = [
 ]
 REPO_PATHS = [
     {'path': '/sdf/data/cryoem/g/ct-test', 'read_only': False},
-    # the parent of the repo symlink, rw (t5p v3; pending Ryan's call)
+    # the parent of the repo symlink, rw
     {'path': '/sdf/group/cryoem/g', 'read_only': False},
 ]
 
@@ -233,7 +232,7 @@ class TestBuildJob:
 
 
 # ---------------------------------------------------------------------------
-# contract v3: per-request subPath mounts
+# per-request subPath mounts
 # ---------------------------------------------------------------------------
 
 def p(path, ro=False):
@@ -248,9 +247,8 @@ def volumes_of(job):
     return [v['name'] for v in job['spec']['template']['spec']['volumes']]
 
 
-# Per facility/tag combination, the paths 'gather fs paths' lists (t5p's v3
-# report, rendered on ansible-core 2.16.3 and 2.21.3) and the mounts and
-# volumes the Job then gets.
+# Per facility/tag combination, the paths 'gather fs paths' lists and the
+# mounts and volumes the Job then gets.
 HOME = p('/sdf/home/a/alice')
 SCRATCH = p('/sdf/scratch/users/a/alice')
 FS_CASES = {
@@ -309,7 +307,7 @@ class TestMounts:
                                           for m in sorted({e['path'] for e in paths})]
 
     def test_cryoem_group_symlink_parent_is_a_subpath(self, template):
-        # t5p lists /sdf/group/cryoem/g (the parent of the repo symlink), rw: a
+        # /sdf/group/cryoem/g (the parent of the repo symlink), rw, is a
         # subPath 'g' of sdf-group-cryoem, not the class root /sdf/group/cryoem
         m = mounts_of(self.build(template, REPO_PATHS))['/sdf/group/cryoem/g']
         assert (m['name'], m['subPath'], m['readOnly']) == ('sdf-group-cryoem', 'g', False)

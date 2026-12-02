@@ -145,6 +145,17 @@ class AnsibleRunner:
             extra['ldap_principal'] = os.environ['COACTD_LDAP_PRINCIPAL']
         return extra
 
+    def check_ldap_credentials(self) -> None:
+        """k8s-job mode makes its LDAP changes with the keytab, so without --dry-run a
+        missing principal or keytab is fatal at startup rather than at every request."""
+        if self.fs_provisioner != 'k8s-job' or getattr(self, 'dry_run', False):
+            return
+        keytab = os.environ.get('COACTD_LDAP_KEYTAB', '')
+        if not os.environ.get('COACTD_LDAP_PRINCIPAL') or not keytab or not os.path.isfile(keytab) \
+                or os.path.getsize(keytab) == 0:
+            raise SystemExit("k8s-job mode needs COACTD_LDAP_PRINCIPAL and a non-empty keytab at "
+                             "COACTD_LDAP_KEYTAB (or --dry-run)")
+
     def run_playbook(
         self,
         playbook: str,
@@ -415,6 +426,7 @@ class Registration(GraphQlSubscriber, AnsibleRunner):
 
     def run(self):
         """Main entry point - connect and process subscription requests."""
+        self.check_ldap_credentials()
         password = self.resolve_password()
         # Connect to GraphQL
         self.back_channel = self.connect_graph_ql(
@@ -650,7 +662,7 @@ class UserRegistration(Registration):
     # add_user.yaml's filesystem tags for the k8s-job Job, in bare-metal order.
     # (facility.yml is tagged home as well as facility, as it always was.)
     # No sshkey: ~/.ssh/s3df keys are made as the user at first login by a
-    # login-node profile.d script (decision 2026-11-25); local mode still runs it.
+    # login-node profile.d script; local mode still runs it.
     NEW_USER_FS_TAGS = ('home', 'facility')
     # The 'gather user ldap facts' results the filesystem Job gets as extravars,
     # since it runs with coact_skip_ldap=true.

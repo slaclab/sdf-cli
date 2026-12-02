@@ -324,7 +324,7 @@ class TestNewRepo:
 
 
 # ---------------------------------------------------------------------------
-# contract v3: the request's coact_fs_paths
+# the request's coact_fs_paths
 # ---------------------------------------------------------------------------
 
 def real_runner():
@@ -519,3 +519,40 @@ def test_render_sample_user_account_job(ansible_run, capsys):
     with capsys.disabled():
         print('\n--- Job manifest for a sample UserAccount (alice@lcls) ---')
         print(yaml.safe_dump(job, sort_keys=False))
+
+
+# ---------------------------------------------------------------------------
+# Startup: LDAP credentials in k8s-job mode
+# ---------------------------------------------------------------------------
+
+class TestLdapCredentialsAtStartup:
+
+    def test_local_and_dry_run_need_none(self, monkeypatch):
+        monkeypatch.delenv('COACTD_LDAP_KEYTAB', raising=False)
+        monkeypatch.delenv('COACTD_LDAP_PRINCIPAL', raising=False)
+        handler(UserRegistration).check_ldap_credentials()
+        handler(UserRegistration, fs_provisioner='k8s-job', dry_run=True).check_ldap_credentials()
+
+    @pytest.mark.parametrize('principal, keytab', [
+        (None, 'present'), ('coact@SDF.SLAC.STANFORD.EDU', None),
+        ('coact@SDF.SLAC.STANFORD.EDU', 'missing'), ('coact@SDF.SLAC.STANFORD.EDU', 'empty'),
+    ])
+    def test_k8s_job_refuses_to_start_without_them(self, monkeypatch, tmp_path, principal, keytab):
+        path = tmp_path / 'keytab'
+        if keytab == 'present':
+            path.write_bytes(b'k')
+        elif keytab == 'empty':
+            path.write_bytes(b'')
+        for var, value in (('COACTD_LDAP_PRINCIPAL', principal), ('COACTD_LDAP_KEYTAB', keytab and str(path))):
+            if value is None:
+                monkeypatch.delenv(var, raising=False)
+            else:
+                monkeypatch.setenv(var, value)
+        with pytest.raises(SystemExit, match='COACTD_LDAP_PRINCIPAL'):
+            handler(UserRegistration, fs_provisioner='k8s-job').check_ldap_credentials()
+
+    def test_k8s_job_starts_with_them(self, monkeypatch, tmp_path):
+        (tmp_path / 'keytab').write_bytes(b'k')
+        monkeypatch.setenv('COACTD_LDAP_PRINCIPAL', 'coact@SDF.SLAC.STANFORD.EDU')
+        monkeypatch.setenv('COACTD_LDAP_KEYTAB', str(tmp_path / 'keytab'))
+        handler(UserRegistration, fs_provisioner='k8s-job').check_ldap_credentials()

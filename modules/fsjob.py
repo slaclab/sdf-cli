@@ -3,8 +3,8 @@ The k8s-job filesystem provisioner for coactd (COACTD_FS_PROVISIONER=k8s-job).
 
 The registration Deployment runs as coact-bot with no capabilities, so it
 cannot make a directory owned by another uid.  The filesystem half of a
-playbook (sdf-ansible's `coact_fs` tasks: home, scratch, ssh key, facility
-user dirs, repo/experiment dirs) instead runs in a short-lived Job, one per
+playbook (sdf-ansible's `coact_fs` tasks: home, scratch, facility user dirs,
+repo/experiment dirs) instead runs in a short-lived Job, one per
 playbook invocation, with root inside the container and only CHOWN, FOWNER,
 DAC_OVERRIDE and FSETID.  The Job holds no credentials: everything it needs
 arrives as validated extravars in its container's args.
@@ -12,7 +12,7 @@ arrives as validated extravars in its container's args.
 The Job manifest is a template owned by the deploy repo, mounted from the
 ConfigMap `coact-fs-job-template` at /etc/coact/fs-job-template.yaml.  This
 module sets only metadata.generateName, the request-id label, the first
-container's args and that container's per-request mounts (contract v3: each
+container's args and that container's per-request mounts (each
 directory in sdf-ansible's coact_fs_paths as a subPath of its class PVC at the
 same absolute path, never a class root; unused catalog volumes are removed,
 see plan_mounts), then creates the Job, waits for it, logs its pod log tail,

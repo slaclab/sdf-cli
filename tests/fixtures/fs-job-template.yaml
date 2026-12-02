@@ -6,7 +6,7 @@
 # first container's args, and that container's per-request class mounts;
 # everything else here is the template's.
 #
-# Contract v3: the container mounts no class PVC.  The 12 PVC volumes are a
+# The container mounts no class PVC.  The 12 PVC volumes are a
 # catalog; the fs-roots annotation says where each one's root sits.  For each
 # request coactd mounts only the directories sdf-ansible's 'gather fs paths'
 # lists, each as a subPath of its class PVC at the same absolute path, and
@@ -52,7 +52,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       nodeSelector:
-        TODO-native-weka-node-label: "true"   # UNKNOWN: the label that selects sdf_k8sf
+        kubernetes.io/hostname: sdfk8sf001
       containers:
       - name: fs-provision
         image: ghcr.io/slaclab/sdf-cli

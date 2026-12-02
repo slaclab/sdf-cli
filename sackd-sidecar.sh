@@ -1,33 +1,21 @@
 #!/bin/bash
 #
-# Pod-local sackd for the coact-daemon image, for Slurm clusters that use
-# AuthType=auth/slurm (the k8s slurm-int instance) instead of munge.
+# Pod-local sackd for clusters with AuthType=auth/slurm (slurm-int); the munge
+# equivalent is munge-sidecar.sh.  sackd holds slurm.key and serves
+# credentials on sack.socket; the job container shares only the socket.
 #
-# Slurm client commands on a host with no Slurm daemon authenticate through
-# sackd ("Slurm Auth and Cred Kiosk Daemon"), which holds the cluster's
-# slurm.key and serves credentials on sack.socket in its RUNTIME_DIRECTORY.
-# The job container never sees the key: it only shares the socket directory.
-# Two modes, run as two containers (the same split as munge-sidecar.sh):
-#
-#   sackd-sidecar.sh init   root init container.  Secret volumes are
-#                           root-owned symlinks with a fixed mode, and sackd
-#                           wants the key owned by SlurmUser and unreadable by
-#                           anyone else, so this copies it into a slurm-owned
-#                           0700 directory and prepares the socket directory.
-#                           Needs only CAP_CHOWN.
-#   sackd-sidecar.sh run    SlurmUser.  Runs sackd in the foreground as a
-#                           native sidecar.  It needs no network: without
-#                           --conf-server it reads the mounted slurm.conf and
-#                           signs credentials locally with the key.
+#   sackd-sidecar.sh init   root, CAP_CHOWN only: copy the key from the Secret
+#                           into a slurm-owned 0700 directory (sackd rejects
+#                           the Secret's root-owned file) and prepare the
+#                           socket directory.
+#   sackd-sidecar.sh run    SlurmUser: run sackd in the foreground.
 
 set -euo pipefail
 
-SLURM_KEY_SOURCE="${SLURM_KEY_SOURCE:-/run/slurm-key-secret/slurm.key}"
-SLURM_KEY_DIR="${SLURM_KEY_DIR:-/run/slurm-key}"
-# sackd puts sack.socket (and its config cache) here; the job container
-# mounts the same emptyDir at the same path.
-export RUNTIME_DIRECTORY="${RUNTIME_DIRECTORY:-/run/slurm}"
-SLURM_USER="${SLURM_USER:-slurm}"
+SLURM_KEY_SOURCE=/run/slurm-key-secret/slurm.key
+SLURM_KEY_DIR=/run/slurm-key
+# sack.socket's directory, shared with the job container.
+export RUNTIME_DIRECTORY=/run/slurm
 
 log() { printf '[sackd-sidecar] %s\n' "$*" >&2; }
 
@@ -37,14 +25,13 @@ init() {
         exit 1
     fi
 
-    # Take ownership, chmod, then hand over: changing the mode of a file
-    # root does not own would additionally need CAP_FOWNER.
+    # Own as root, chmod, then hand to slurm: chmod on a file root does not own needs CAP_FOWNER.
     chown root:root "$SLURM_KEY_DIR" "$RUNTIME_DIRECTORY"
     chmod 0700 "$SLURM_KEY_DIR"
     # Clients (coact-bot) must reach sack.socket; sackd sets the socket's own mode.
     chmod 0755 "$RUNTIME_DIRECTORY"
     install -m 0600 "$SLURM_KEY_SOURCE" "$SLURM_KEY_DIR/slurm.key"
-    chown "$SLURM_USER:$SLURM_USER" "$SLURM_KEY_DIR/slurm.key" "$SLURM_KEY_DIR" "$RUNTIME_DIRECTORY"
+    chown slurm:slurm "$SLURM_KEY_DIR/slurm.key" "$SLURM_KEY_DIR" "$RUNTIME_DIRECTORY"
 
     log "slurm.key installed in ${SLURM_KEY_DIR}; runtime directory ${RUNTIME_DIRECTORY} prepared"
 }
@@ -53,11 +40,8 @@ run() {
     local conf="${SLURM_CONF:-/etc/slurm/slurm.conf}"
     [ -r "$conf" ] || { log "no readable slurm.conf at ${conf}"; exit 1; }
     log "starting sackd (RUNTIME_DIRECTORY=${RUNTIME_DIRECTORY}, conf ${conf})"
-    # Not exec: the sidecar's `command:` bypasses tini, so an exec'd sackd
-    # would be PID 1, and PID 1 ignores SIGTERM unless it handles it -- sackd
-    # only shuts down cleanly on SIGINT.  Kubernetes stops a native sidecar
-    # with SIGTERM once the job container exits, so without this every Job
-    # waited out terminationGracePeriodSeconds (30s) and then SIGKILLed sackd.
+    # Not exec: sackd as PID 1 would ignore the SIGTERM that stops a native
+    # sidecar (it only handles SIGINT), delaying every Job by the grace period.
     /opt/slurm/slurm-curr/sbin/sackd -D \
         -f "$conf" \
         --key-file "$SLURM_KEY_DIR/slurm.key" &
