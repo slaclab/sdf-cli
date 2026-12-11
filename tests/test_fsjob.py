@@ -165,7 +165,7 @@ class TestValidation:
         with pytest.raises(ValueError, match='set by fs-provision.sh'):
             validate_extravars(dict(USER_VARS, **{key: False}))
 
-    @pytest.mark.parametrize('key', ['ldap_keytab', 'grouper_password_file', 'ansible_become_password',
+    @pytest.mark.parametrize('key', ['ldap_password_file', 'grouper_password_file', 'ansible_become_password',
                                      'coact_fs_host', 'ansible_python_interpreter'])
     def test_unknown_extravars_rejected(self, key):
         with pytest.raises(ValueError, match='unexpected extravar'):

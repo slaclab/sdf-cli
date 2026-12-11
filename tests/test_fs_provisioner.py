@@ -66,7 +66,7 @@ LCLS_IDS = {'lcls_psdatmgr_uid': 10001, 'lcls_ps_data_gid': 1010}
 @pytest.fixture
 def ansible_run(monkeypatch):
     for var in ('COACT_ANSIBLE_RUNNER_PATH', 'COACT_ANSIBLE_ARTIFACT_DIR', 'COACT_ANSIBLE_ROTATE_ARTIFACTS',
-                'COACTD_LDAP_KEYTAB', 'COACTD_LDAP_PRINCIPAL'):
+                'COACTD_LDAP_PASSWORD_FILE', 'COACTD_LDAP_PRINCIPAL'):
         monkeypatch.delenv(var, raising=False)
     run = Mock()
     run.return_value.rc = 0
@@ -111,7 +111,7 @@ class TestNewUser:
             assert 'coact_become' not in extravars  # bare metal stays root, as today
 
     def test_k8s_job_identity_in_process_fs_in_one_job(self, ansible_run, monkeypatch):
-        monkeypatch.setenv('COACTD_LDAP_KEYTAB', '/run/coact-ldap/keytab')
+        monkeypatch.setenv('COACTD_LDAP_PASSWORD_FILE', '/run/coact-ldap/password')
         monkeypatch.setenv('COACTD_LDAP_PRINCIPAL', 'coact@SDF.SLAC.STANFORD.EDU')
         r = handler(UserRegistration, fs_provisioner='k8s-job')
         r.fs_job_runner = Mock()
@@ -121,7 +121,7 @@ class TestNewUser:
             ('coact/add_user.yaml', 'ldap'), ('coact/add_user.yaml', 'shell')]
         for _, _, extravars in calls(ansible_run):
             assert extravars['coact_become'] is False
-            assert extravars['ldap_keytab'] == '/run/coact-ldap/keytab'
+            assert extravars['ldap_password_file'] == '/run/coact-ldap/password'
             assert extravars['ldap_principal'] == 'coact@SDF.SLAC.STANFORD.EDU'
 
         r.fs_job_runner.run.assert_called_once()
@@ -131,8 +131,8 @@ class TestNewUser:
         r.fs_job_runner.plan.assert_called_once_with(FS_PATHS)  # checked right after the ldap run
         # the fixed lcls ids, but no instrument gid: a user has no repo
         assert extravars == dict(LDAP_FACTS, **LCLS_IDS, user='alice', user_facility='lcls', force_copy_skel=False)
-        # the root Job never gets the keytab, the principal or become settings
-        assert not {'ldap_keytab', 'ldap_principal', 'coact_become'} & set(extravars)
+        # the root Job never gets the password file, the principal or become settings
+        assert not {'ldap_password_file', 'ldap_principal', 'coact_become'} & set(extravars)
 
         mutations = [c.args[0] for c in r.back_channel.execute.call_args_list]
         assert UserRegistration.USER_STORAGE_GQL in mutations
@@ -528,22 +528,22 @@ def test_render_sample_user_account_job(ansible_run, capsys):
 class TestLdapCredentialsAtStartup:
 
     def test_local_and_dry_run_need_none(self, monkeypatch):
-        monkeypatch.delenv('COACTD_LDAP_KEYTAB', raising=False)
+        monkeypatch.delenv('COACTD_LDAP_PASSWORD_FILE', raising=False)
         monkeypatch.delenv('COACTD_LDAP_PRINCIPAL', raising=False)
         handler(UserRegistration).check_ldap_credentials()
         handler(UserRegistration, fs_provisioner='k8s-job', dry_run=True).check_ldap_credentials()
 
-    @pytest.mark.parametrize('principal, keytab', [
+    @pytest.mark.parametrize('principal, password', [
         (None, 'present'), ('coact@SDF.SLAC.STANFORD.EDU', None),
         ('coact@SDF.SLAC.STANFORD.EDU', 'missing'), ('coact@SDF.SLAC.STANFORD.EDU', 'empty'),
     ])
-    def test_k8s_job_refuses_to_start_without_them(self, monkeypatch, tmp_path, principal, keytab):
-        path = tmp_path / 'keytab'
-        if keytab == 'present':
+    def test_k8s_job_refuses_to_start_without_them(self, monkeypatch, tmp_path, principal, password):
+        path = tmp_path / 'password'
+        if password == 'present':
             path.write_bytes(b'k')
-        elif keytab == 'empty':
+        elif password == 'empty':
             path.write_bytes(b'')
-        for var, value in (('COACTD_LDAP_PRINCIPAL', principal), ('COACTD_LDAP_KEYTAB', keytab and str(path))):
+        for var, value in (('COACTD_LDAP_PRINCIPAL', principal), ('COACTD_LDAP_PASSWORD_FILE', password and str(path))):
             if value is None:
                 monkeypatch.delenv(var, raising=False)
             else:
@@ -552,7 +552,7 @@ class TestLdapCredentialsAtStartup:
             handler(UserRegistration, fs_provisioner='k8s-job').check_ldap_credentials()
 
     def test_k8s_job_starts_with_them(self, monkeypatch, tmp_path):
-        (tmp_path / 'keytab').write_bytes(b'k')
+        (tmp_path / 'password').write_bytes(b'k')
         monkeypatch.setenv('COACTD_LDAP_PRINCIPAL', 'coact@SDF.SLAC.STANFORD.EDU')
-        monkeypatch.setenv('COACTD_LDAP_KEYTAB', str(tmp_path / 'keytab'))
+        monkeypatch.setenv('COACTD_LDAP_PASSWORD_FILE', str(tmp_path / 'password'))
         handler(UserRegistration, fs_provisioner='k8s-job').check_ldap_credentials()

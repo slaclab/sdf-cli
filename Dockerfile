@@ -72,7 +72,7 @@ ARG no_proxy
 # ---------------------------------------------------------------------------
 # OS packages
 #
-# krb5-workstation + cyrus-sasl-gssapi: kinit from the ESO-mounted keytab and
+# krb5-workstation + cyrus-sasl-gssapi: kinit with the ESO-mounted password and
 # `ldapmodify -Y GSSAPI` as coact-bot (the registration Deployment).
 # acl: setfacl/getfacl for ansible.posix.acl on the repo/experiment dirs.
 # util-linux-core: findmnt, for sdf-ansible's wekafs/nfs4 guards in the fs Job.

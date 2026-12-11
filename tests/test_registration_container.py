@@ -22,7 +22,7 @@ from modules.coactd import Registration, UserRegistration  # noqa: E402
 from modules.utils.graphql import GraphQlSubscriber  # noqa: E402
 
 RUNNER_ENV = ('COACT_ANSIBLE_RUNNER_PATH', 'COACT_ANSIBLE_ARTIFACT_DIR', 'COACT_ANSIBLE_ROTATE_ARTIFACTS',
-              'COACTD_LDAP_KEYTAB', 'COACTD_LDAP_PRINCIPAL', 'COACTD_FS_PROVISIONER')
+              'COACTD_LDAP_PASSWORD_FILE', 'COACTD_LDAP_PRINCIPAL', 'COACTD_FS_PROVISIONER')
 
 
 @pytest.fixture
@@ -61,12 +61,12 @@ class TestRunPlaybook:
             'user': 'alice', 'user_login_shell': '/bin/zsh', 'coact_become': False,
         }
 
-    def test_keytab_and_principal_from_env(self, ansible_run, monkeypatch):
-        monkeypatch.setenv('COACTD_LDAP_KEYTAB', '/run/secrets/coact-ldap/keytab')
+    def test_password_file_and_principal_from_env(self, ansible_run, monkeypatch):
+        monkeypatch.setenv('COACTD_LDAP_PASSWORD_FILE', '/run/secrets/coact-ldap/password')
         monkeypatch.setenv('COACTD_LDAP_PRINCIPAL', 'coact/registration@SDF.SLAC.STANFORD.EDU')
         make_user_registration(fs_provisioner='k8s-job').run_playbook('set_user_shell.yaml', user='alice')
         extravars = ansible_run.call_args.kwargs['extravars']
-        assert extravars['ldap_keytab'] == '/run/secrets/coact-ldap/keytab'
+        assert extravars['ldap_password_file'] == '/run/secrets/coact-ldap/password'
         assert extravars['ldap_principal'] == 'coact/registration@SDF.SLAC.STANFORD.EDU'
 
     def test_unknown_provisioner_is_an_error(self):

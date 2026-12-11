@@ -118,8 +118,8 @@ class AnsibleRunner:
       local    in-process, like everything else, as on bare metal (root on sdfmgr002);
       k8s-job  in a short-lived coact-fs-provision Job (modules/fsjob.py), because the
                registration Deployment is coact-bot with no capabilities.  Every
-               in-process run then passes coact_become=false, plus the keytab and
-               principal from COACTD_LDAP_KEYTAB / COACTD_LDAP_PRINCIPAL when set.
+               in-process run then passes coact_become=false, plus the principal and
+               password file from COACTD_LDAP_PRINCIPAL / COACTD_LDAP_PASSWORD_FILE when set.
     Neither mode uses SSH.
     """
     # Using loguru logger
@@ -139,22 +139,22 @@ class AnsibleRunner:
         extra = {}
         if self.fs_provisioner == 'k8s-job':
             extra['coact_become'] = False
-        if os.environ.get('COACTD_LDAP_KEYTAB'):
-            extra['ldap_keytab'] = os.environ['COACTD_LDAP_KEYTAB']
+        if os.environ.get('COACTD_LDAP_PASSWORD_FILE'):
+            extra['ldap_password_file'] = os.environ['COACTD_LDAP_PASSWORD_FILE']
         if os.environ.get('COACTD_LDAP_PRINCIPAL'):
             extra['ldap_principal'] = os.environ['COACTD_LDAP_PRINCIPAL']
         return extra
 
     def check_ldap_credentials(self) -> None:
-        """k8s-job mode makes its LDAP changes with the keytab, so without --dry-run a
-        missing principal or keytab is fatal at startup rather than at every request."""
+        """k8s-job mode kinits with the principal's password, so without --dry-run a
+        missing principal or password file is fatal at startup rather than at every request."""
         if self.fs_provisioner != 'k8s-job' or getattr(self, 'dry_run', False):
             return
-        keytab = os.environ.get('COACTD_LDAP_KEYTAB', '')
-        if not os.environ.get('COACTD_LDAP_PRINCIPAL') or not keytab or not os.path.isfile(keytab) \
-                or os.path.getsize(keytab) == 0:
-            raise SystemExit("k8s-job mode needs COACTD_LDAP_PRINCIPAL and a non-empty keytab at "
-                             "COACTD_LDAP_KEYTAB (or --dry-run)")
+        password_file = os.environ.get('COACTD_LDAP_PASSWORD_FILE', '')
+        if not os.environ.get('COACTD_LDAP_PRINCIPAL') or not password_file \
+                or not os.path.isfile(password_file) or os.path.getsize(password_file) == 0:
+            raise SystemExit("k8s-job mode needs COACTD_LDAP_PRINCIPAL and a non-empty password file at "
+                             "COACTD_LDAP_PASSWORD_FILE (or --dry-run)")
 
     def run_playbook(
         self,
