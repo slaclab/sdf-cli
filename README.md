@@ -51,3 +51,12 @@ to run, do
     ❯ SDF_COACT_URI=wss://coact-dev.slac.stanford.edu/graphql-service  uv run ./sdf_click.py coactd get
 
 note that the uri scheme is wss.
+
+## Where the filesystem work runs (`COACTD_FS_PROVISIONER`)
+
+`userregistration` and `reporegistration` take `--fs-provisioner` (env `COACTD_FS_PROVISIONER`):
+
+- `local` (default, bare metal): every playbook runs in-process.
+- `k8s-job`: the daemon runs as coact-bot and makes its LDAP, Slurm and Grouper changes in-process with `COACTD_LDAP_PRINCIPAL` / `COACTD_LDAP_PASSWORD_FILE` (required unless `--dry-run`). The filesystem tags run in a per-request `coact-fs-provision` Job created by `modules/fsjob.py` from the template at `COACTD_FS_JOB_TEMPLATE`, with the fixed facility ids from `COACTD_FACILITY_IDS`. The Job mounts only the directories sdf-ansible's `gather fs paths` task lists, each as a `subPath` of its class PVC, runs `fs-provision.sh`, and holds no credentials. A failed or timed-out (`COACTD_FS_JOB_TIMEOUT`, default 600s) Job leaves the request Incomplete.
+
+The template contract and the security boundary are described in coact-deploy, `kubernetes/overlays/dev/daemon/README.md`.
