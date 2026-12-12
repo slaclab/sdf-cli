@@ -19,7 +19,7 @@ dependencies = [
     "setuptools<81",
     # ansible-runner does not ship ansible-playbook; without this the image
     # only had it through the test extra (ansible-lint), which it does not install.
-    "ansible-core>=2.21,<2.22",
+    "ansible-core>=2.16.3,<2.17",
     # coactd's k8s-job filesystem provisioner (modules/fsjob.py) creates Jobs
     # with the in-cluster config.
     "kubernetes>=31,<36",
