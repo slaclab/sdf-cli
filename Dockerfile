@@ -84,6 +84,7 @@ RUN dnf -y install epel-release \
       libjwt \
       json-c \
       openldap-clients \
+      openssh-clients \
       krb5-workstation \
       cyrus-sasl-gssapi \
       acl \

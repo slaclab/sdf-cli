@@ -681,9 +681,8 @@ class UserRegistration(Registration):
 
     # add_user.yaml's filesystem tags for the k8s-job Job, in bare-metal order.
     # (facility.yml is tagged home as well as facility, as it always was.)
-    # No sshkey: ~/.ssh/s3df keys are made as the user at first login by a
-    # login-node profile.d script; local mode still runs it.
-    NEW_USER_FS_TAGS = ('home', 'facility')
+    # sshkey makes ~/.ssh/s3df/id_ed25519 if missing (ssh-keygen in the Job).
+    NEW_USER_FS_TAGS = ('home', 'facility', 'sshkey')
     # The 'gather user ldap facts' results the filesystem Job gets as extravars,
     # since it runs with coact_skip_ldap=true.
     LDAP_FACTS = ('ldap_user_uidNumber', 'ldap_user_gidNumber', 'ldap_user_homedir',
@@ -739,7 +738,7 @@ class UserRegistration(Registration):
         }
 
         if self.fs_provisioner == 'k8s-job':
-            # home dir, scratch and facility dirs: one Job, no credentials (no ssh key, see NEW_USER_FS_TAGS).
+            # home dir, scratch, facility dirs and the s3df ssh key: one Job, no credentials.
             self.run_fs_playbook(playbook, tags=','.join(self.NEW_USER_FS_TAGS), fs_paths=fs_paths,
                                  user=user, user_facility=facility, force_copy_skel=False,
                                  **{k: ldap_facts[k] for k in self.LDAP_FACTS},
