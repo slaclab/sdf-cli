@@ -15,6 +15,7 @@ import json
 import os
 import signal
 import time
+import uuid
 from loguru import logger
 from enum import Enum
 from typing import Any, Optional, List
@@ -178,7 +179,8 @@ class AnsibleRunner:
                 tags=tags,
                 extravars=kwargs,
                 suppress_env_files=True,
-                ident=f'{self.ident}_{name}:{tags}',
+                # Unique per run
+                ident=f'{self.ident}_{name}:{tags}_{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}_{uuid.uuid4().hex[:6]}',
                 cancel_callback=lambda: None,
                 **settings
             )

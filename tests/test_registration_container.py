@@ -102,6 +102,14 @@ class TestRunPlaybook:
         assert r.run_playbook('coact/add_user.yaml', dry_run=False, user='alice') is None
         ansible_run.assert_not_called()
 
+    def test_each_run_gets_its_own_ident(self, ansible_run):
+        # a refire of the same request must not read the earlier run's events
+        r = make_user_registration()
+        r.run_playbook('coact/add_user.yaml', tags='ldap')
+        r.run_playbook('coact/add_user.yaml', tags='ldap')
+        first, second = (c.kwargs['ident'] for c in ansible_run.call_args_list)
+        assert first != second and first.startswith('req1_add_user.yaml:ldap_')
+
     def test_failed_playbook_raises(self, ansible_run):
         ansible_run.return_value.rc = 2
         with pytest.raises(Exception, match='AnsibleRunner failed'):
