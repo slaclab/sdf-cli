@@ -1,0 +1,16 @@
+# Test values only. The real file is the deploy ConfigMap coact-facility-ids
+# (key facility-ids.yaml), which Ryan fills in.
+lcls:
+  lcls_psdatmgr_uid: 10001
+  lcls_ps_data_gid: 1010
+  lcls_instr_gids:
+    xpp: 1100
+    cxi: 1101
+    mfx: 1102
+cryoem:
+  cryoem_cryo_daq_uid: 10002
+  cryoem_cryo_data_gid: 1020
+fermi:
+  fermi_glast_pipeline_gid: 1030
+rubin:
+  rubin_users_gid: 4085

@@ -1,0 +1,89 @@
+# A representative coact-fs-provision Job template, for tests only.
+#
+# The real one is owned by the deploy repo (ConfigMap coact-fs-job-template,
+# mounted at /etc/coact/fs-job-template.yaml).  coactd sets only
+# metadata.generateName, the coact.slac.stanford.edu/request-id label, the
+# first container's args, and that container's per-request class mounts;
+# everything else here is the template's.
+#
+# The container mounts no class PVC.  The 12 PVC volumes are a
+# catalog; the fs-roots annotation says where each one's root sits.  For each
+# request coactd mounts only the directories sdf-ansible's 'gather fs paths'
+# lists, each as a subPath of its class PVC at the same absolute path, and
+# removes the catalog volumes no mount uses.  sdf-sw-scs is readOnly at the
+# volume level, so every mount from it is read-only.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: coact-fs-
+  labels:
+    app: coact-daemon
+    component: fs-provision
+    app.kubernetes.io/name: coact-fs-provision
+    app.kubernetes.io/component: fs-job
+  annotations:
+    coact.slac.stanford.edu/fs-roots: >-
+      {"sdf-home": "/sdf/home",
+       "sdf-scratch": "/sdf/scratch",
+       "sdf-group-cryoem": "/sdf/group/cryoem",
+       "sdf-group-fermi": "/sdf/group/fermi",
+       "sdf-group-rubin": "/sdf/group/rubin",
+       "sdf-sw-scs": "/sdf/sw/scs",
+       "sdf-data-atlas": "/sdf/data/atlas",
+       "sdf-data-rubin": "/sdf/data/rubin",
+       "sdf-data-fermi": "/sdf/data/fermi",
+       "sdf-data-lcls": "/sdf/data/lcls",
+       "sdf-data-cryoem": "/sdf/data/cryoem",
+       "sdf-data-lsstsci": "/sdf/data/lsstsci"}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: coact-daemon
+        component: fs-provision
+        # the host Kyverno policy admits class-PVC pods only with these
+        app.kubernetes.io/name: coact-fs-provision
+        app.kubernetes.io/component: fs-job
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: sdfk8sf001
+      containers:
+      - name: fs-provision
+        image: ghcr.io/slaclab/sdf-cli
+        imagePullPolicy: IfNotPresent
+        args: [ "set-by-coactd" ]
+        env:
+        - name: COACT_REQUIRE_SLURM
+          value: "false"
+        - name: TMPDIR
+          value: /tmp
+        securityContext:
+          runAsUser: 0
+          runAsGroup: 0
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ "ALL" ]
+            add: [ "CHOWN", "FOWNER", "DAC_OVERRIDE", "FSETID" ]
+        volumeMounts:
+        - { name: tmp, mountPath: /tmp }
+      volumes:
+      - { name: tmp, emptyDir: {} }
+      - { name: sdf-home, persistentVolumeClaim: { claimName: coact-fs-sdf-home } }
+      - { name: sdf-scratch, persistentVolumeClaim: { claimName: coact-fs-sdf-scratch } }
+      - { name: sdf-group-cryoem, persistentVolumeClaim: { claimName: coact-fs-sdf-group-cryoem } }
+      - { name: sdf-group-fermi, persistentVolumeClaim: { claimName: coact-fs-sdf-group-fermi } }
+      - { name: sdf-group-rubin, persistentVolumeClaim: { claimName: coact-fs-sdf-group-rubin } }
+      - { name: sdf-sw-scs, persistentVolumeClaim: { claimName: coact-fs-sdf-sw-scs, readOnly: true } }
+      - { name: sdf-data-atlas, persistentVolumeClaim: { claimName: coact-fs-sdf-data-atlas } }
+      - { name: sdf-data-rubin, persistentVolumeClaim: { claimName: coact-fs-sdf-data-rubin } }
+      - { name: sdf-data-fermi, persistentVolumeClaim: { claimName: coact-fs-sdf-data-fermi } }
+      - { name: sdf-data-lcls, persistentVolumeClaim: { claimName: coact-fs-sdf-data-lcls } }
+      - { name: sdf-data-cryoem, persistentVolumeClaim: { claimName: coact-fs-sdf-data-cryoem } }
+      - { name: sdf-data-lsstsci, persistentVolumeClaim: { claimName: coact-fs-sdf-data-lsstsci } }
