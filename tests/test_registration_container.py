@@ -155,6 +155,41 @@ class TestDryRun:
         r.markCompleteRequest.assert_not_called()
 
 
+class TestOnlyUsers:
+    """COACTD_ONLY_USERS: a real run that enacts only the listed users' requests."""
+
+    def make(self, monkeypatch, value='bob, alice ,'):
+        monkeypatch.setenv('COACTD_ONLY_USERS', value)
+        return make_user_registration()
+
+    def test_parsed_from_env(self, monkeypatch):
+        assert self.make(monkeypatch).only_users == {'alice', 'bob'}
+        monkeypatch.delenv('COACTD_ONLY_USERS')
+        assert make_user_registration().only_users == set()
+
+    @pytest.mark.parametrize('req', [ACCOUNT_REQ, SHELL_REQ], ids=['UserAccount', 'UserChangeShell'])
+    def test_listed_user_is_enacted(self, ansible_run, monkeypatch, req):
+        r = self.make(monkeypatch)
+        process(r, req)
+        ansible_run.assert_called()
+        if req is SHELL_REQ:
+            r.markCompleteRequest.assert_called_once()
+
+    @pytest.mark.parametrize('req', [dict(ACCOUNT_REQ, preferredUserName='carol'), dict(SHELL_REQ, username='carol'),
+                                     {'Id': 'req3', 'reqtype': 'UserAccount', 'approvalstatus': 'Approved'}],
+                             ids=['UserAccount', 'UserChangeShell', 'no user'])
+    def test_anyone_else_is_a_dry_run(self, ansible_run, monkeypatch, req):
+        r = self.make(monkeypatch)
+        live = r.back_channel
+        process(r, req)
+        ansible_run.assert_not_called()
+        live.execute.assert_not_called()
+        r.markCompleteRequest.assert_not_called()
+        r.markIncompleteRequest.assert_not_called()
+        # the next request starts from a real run again
+        assert r.dry_run is False and r.back_channel is live
+
+
 # ---------------------------------------------------------------------------
 # password
 # ---------------------------------------------------------------------------

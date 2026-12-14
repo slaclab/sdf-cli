@@ -367,6 +367,8 @@ class Registration(GraphQlSubscriber, AnsibleRunner):
             self.facility_ids = facility_ids or {}
         self.stopping = False
         self.busy = False
+        # Testing a real run
+        self.only_users = {u.strip() for u in os.environ.get('COACTD_ONLY_USERS', '').split(',') if u.strip()}
 
     def resolve_password(self) -> str:
         """The GraphQL password from --password / COACT_PASSWORD, whitespace stripped."""
@@ -443,6 +445,9 @@ class Registration(GraphQlSubscriber, AnsibleRunner):
             # mutations are logged and skipped.
             self.back_channel = DryRunBackChannel(self.back_channel, self.logger)
             self.logger.warning("dry run: no playbooks run, no coact mutations sent, and requests are left as they are")
+        elif self.only_users:
+            self.logger.warning(f"COACTD_ONLY_USERS: enacting requests for {', '.join(sorted(self.only_users))} "
+                                f"only; every other request is handled as a dry run")
         self.logger.info(f"filesystem provisioner: {self.fs_provisioner}")
 
         for req_id, op_type, req_type, approval, req in self.subscribe(
@@ -460,6 +465,19 @@ class Registration(GraphQlSubscriber, AnsibleRunner):
                 break
 
     def process(self, req_id, op_type, req_type, approval, req):
+        """Do one request; with COACTD_ONLY_USERS set, anyone else's request is a dry run."""
+        user = req.get('username') or req.get('preferredUserName')
+        if self.dry_run or not self.only_users or user in self.only_users:
+            return self._process(req_id, op_type, req_type, approval, req)
+        self.logger.warning(f"{req_id}: {user} is not in COACTD_ONLY_USERS; handling it as a dry run")
+        live = self.back_channel
+        self.dry_run, self.back_channel = True, DryRunBackChannel(live, self.logger)
+        try:
+            self._process(req_id, op_type, req_type, approval, req)
+        finally:
+            self.dry_run, self.back_channel = False, live
+
+    def _process(self, req_id, op_type, req_type, approval, req):
         """Do one request and mark it Complete or Incomplete (never in a dry run)."""
         s = timer()
         self.logger.info(f"Processing {req_id}: {op_type} {req_type} - {approval}: {req}")
